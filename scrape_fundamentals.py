@@ -98,11 +98,11 @@ def clean_numeric(value):
     text = str(value).strip()
     cleaned = re.sub(r'Rs\.?|%|\s|,', '', text)
     multiplier = 1
-    if 'Arba' in cleaned:
-        cleaned = cleaned.replace('Arba', '').strip()
+    if re.search(r'\b(arba|ar)\b', cleaned, re.I):
+        cleaned = re.sub(r'\b(arba|ar)\b', '', cleaned, flags=re.I).strip()
         multiplier = 1_000_000_000
-    elif 'Crore' in cleaned:
-        cleaned = cleaned.replace('Crore', '').strip()
+    elif re.search(r'\b(crore|cr)\b', cleaned, re.I):
+        cleaned = re.sub(r'\b(crore|cr)\b', '', cleaned, flags=re.I).strip()
         multiplier = 10_000_000
     try:
         return float(cleaned) * multiplier
@@ -202,7 +202,7 @@ xpath_dict = {
     "Stock Name": "/html/body/div[1]/div/section/main/div/div/section[3]/article/div/p",
     "Ticker (Page)": f"{_TOP}/div[1]/p[1]",
     "Sector": '//*[@id="sector"]',
-    "Today's Price": "/html/body/div/div/section/main/div/div/section[4]/article/div/div[1]/p[2]",
+    "Today's Price": "/html/body/div[1]/div/section/main/div/div/section[4]/article/div/div[1]/p[2]",
     "Market Cap": f"{_TOP}/div[3]/p[2]",
     "Daily Change (%)": f"{_TOP}/div[1]/span/span[1]",
     "Weekly Change (%)": f"{_PERF}[1]/div/div/p",
@@ -234,9 +234,35 @@ numeric_cols = ["EPS (Trailing)", "P/E Ratio", "P/B Ratio"] + [
     f"{label} ({lbl})" for _, label, pair in _fin_rows for lbl in pair
 ]
 
-# Reads ALL xpaths in ONE browser round-trip (much faster than 45 find_element calls)
+OUTPUT_COLUMNS = [
+    'Ticker', '3-Month Change (%)', '5-Year Change (%)', 'Annualized EPS % Change',
+    'Annualized EPS (Latest)', 'Annualized EPS (Previous)', 'Book Value per Share % Change',
+    'Book Value per Share (Latest)', 'Book Value per Share (Previous)', 'Daily Change (%)',
+    'EPS (Trailing)', 'Gross Profit % Change', 'Gross Profit (Latest)', 'Gross Profit (Previous)',
+    'Market Cap', 'Monthly Change (%)', 'Net Profit % Change', 'Net Profit (Latest)',
+    'Net Profit (Previous)', 'P/B Ratio', 'P/E Ratio', 'Paid-up Capital % Change',
+    'Paid-up Capital (Latest)', 'Paid-up Capital (Previous)', 'Reserves % Change',
+    'Reserves (Latest)', 'Reserves (Previous)', 'Sector', 'Stock Name', 'Ticker (Page)',
+    "Today's Price", 'Total Assets % Change', 'Total Assets (Latest)', 'Total Assets (Previous)',
+    'Total Liabilities % Change', 'Total Liabilities (Latest)', 'Total Liabilities (Previous)',
+    'Total Revenue % Change', 'Total Revenue (Latest Quarter)', 'Total Revenue (Previous Quarter)',
+    'Weekly Change (%)', 'Yearly Change (%)', 'Scrape Status', 'Dividend Scrape Status',
+    'Dividend Records', 'Latest Dividend FY', 'Latest Bonus %', 'Latest Cash %',
+    'Latest Total Dividend %', 'Latest Dividend Book Close (BS)',
+    'Latest Cash Dividend per Share (Rs)', 'Cash Dividend Yield (%)', 'Avg Total Dividend % (5Y)',
+    'Avg Cash % (5Y)', 'Avg Bonus % (5Y)', 'Avg Cash Yield % (5Y avg, on current price)',
+    'Years Dividend Paid (last 5)', 'Latest Right Share', 'Latest Right Book Close (BS)',
+    'Right Share Count', 'Dividend History (All)', 'Right Share History (All)', 'Div Y1 FY',
+    'Div Y1 Bonus %', 'Div Y1 Cash %', 'Div Y1 Total %', 'Div Y2 FY', 'Div Y2 Bonus %',
+    'Div Y2 Cash %', 'Div Y2 Total %', 'Div Y3 FY', 'Div Y3 Bonus %', 'Div Y3 Cash %',
+    'Div Y3 Total %', 'Div Y4 FY', 'Div Y4 Bonus %', 'Div Y4 Cash %', 'Div Y4 Total %',
+    'Div Y5 FY', 'Div Y5 Bonus %', 'Div Y5 Cash %', 'Div Y5 Total %', 'Scraped At', 'ROE',
+    'D/E Ratio'
+]
+
 JS_READ = """
-const xs = arguments[0]; const out = {};
+const [xs, ticker] = arguments;
+const out = {};
 for (const k in xs) {
   try {
     const n = document.evaluate(xs[k], document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
@@ -244,8 +270,107 @@ for (const k in xs) {
     out[k] = t === '' ? null : t;
   } catch (e) { out[k] = null; }
 }
+
+const norm = s => (s || '').replace(/\\s+/g, ' ').trim();
+const textOf = el => el ? norm(el.innerText || el.textContent || '') : '';
+const isBad = v => !v || /^(nan|null|undefined|--|-)$/i.test(v.trim());
+
+// Sector fallback
+if (isBad(out['Sector'])) {
+  const secEl = document.querySelector('#sector, [data-sector]');
+  if (secEl && !isBad(textOf(secEl))) out['Sector'] = textOf(secEl);
+  else {
+    const m = norm(document.body ? document.body.innerText : '').match(/Sector:\\s*([A-Za-z &/-]+?)(?:\\s{2,}|\\s+(?:View|Market|Open|EPS|PE|PB|Add|$))/i);
+    if (m && !isBad(m[1])) out['Sector'] = m[1].trim();
+  }
+}
+
+// Stock Name & Ticker fallback
+if (isBad(out['Stock Name'])) {
+  const h = document.querySelector('main h1, article h1, h1');
+  if (h) {
+    const ht = textOf(h).replace(/\\s*\\|.*$/, '').trim();
+    if (ht && !/^undefined/i.test(ht)) out['Stock Name'] = ht;
+  }
+}
+if (isBad(out['Ticker (Page)'])) {
+  const reT = new RegExp('\\\\b' + ticker.replace(/[^A-Za-z0-9]/g, '') + '\\\\b', 'i');
+  if (reT.test(document.body ? document.body.innerText : '')) out['Ticker (Page)'] = ticker.toUpperCase();
+}
+
+// Price & Daily Change fallback from ticker header / top bar
+const bodyTxt = norm(document.body ? document.body.innerText : '');
+const hdrMatch = bodyTxt.match(new RegExp(ticker + '\\s+([\\d,]+(?:\\.\\d+)?)\\s+([+-]?\\d+(?:\\.\\d+)?%)', 'i'));
+if (hdrMatch) {
+  if (isBad(out["Today's Price"])) out["Today's Price"] = hdrMatch[1];
+  if (isBad(out['Daily Change (%)'])) out['Daily Change (%)'] = hdrMatch[2];
+}
+
+// Table / Key-Value fallbacks
+const labelMap = {
+  'sector': 'Sector',
+  'market cap': 'Market Cap',
+  'ltp': "Today's Price",
+  'last traded price': "Today's Price",
+  'eps': 'EPS (Trailing)',
+  'eps (diluted)': 'EPS (Trailing)',
+  'p/e': 'P/E Ratio',
+  'pe ratio': 'P/E Ratio',
+  'pe (diluted)': 'P/E Ratio',
+  'p/b': 'P/B Ratio',
+  'pb ratio': 'P/B Ratio',
+};
+const finMap = [
+  ['total revenue', 'Total Revenue', 'Latest Quarter', 'Previous Quarter'],
+  ['gross profit', 'Gross Profit', 'Latest', 'Previous'],
+  ['net profit', 'Net Profit', 'Latest', 'Previous'],
+  ['annualized eps', 'Annualized EPS', 'Latest', 'Previous'],
+  ['book value', 'Book Value per Share', 'Latest', 'Previous'],
+  ['total assets', 'Total Assets', 'Latest', 'Previous'],
+  ['total liabilities', 'Total Liabilities', 'Latest', 'Previous'],
+  ['paid-up capital', 'Paid-up Capital', 'Latest', 'Previous'],
+  ['reserves', 'Reserves', 'Latest', 'Previous'],
+];
+
+document.querySelectorAll('table tr').forEach(tr => {
+  const cells = Array.from(tr.querySelectorAll('th, td')).map(textOf);
+  if (cells.length >= 2) {
+    const k = cells[0].toLowerCase();
+    for (const [pat, col] of Object.entries(labelMap)) {
+      if (isBad(out[col]) && k.includes(pat) && !isBad(cells[1])) out[col] = cells[1];
+    }
+    for (const [pat, label, lLbl, pLbl] of finMap) {
+      if (k.includes(pat)) {
+        if (isBad(out[`${label} (${lLbl})`]) && !isBad(cells[1])) out[`${label} (${lLbl})`] = cells[1];
+        if (isBad(out[`${label} (${pLbl})`]) && cells[2] && !isBad(cells[2])) out[`${label} (${pLbl})`] = cells[2];
+        if (isBad(out[`${label} % Change`]) && cells[3] && !isBad(cells[3])) out[`${label} % Change`] = cells[3];
+      }
+    }
+  }
+});
+
+// Price Movement (1 Week / 1 Month / 3 Months / 1 Year / 5 Years)
+const perfMap = {
+  '1 week': 'Weekly Change (%)',
+  '1 month': 'Monthly Change (%)',
+  '3 months': '3-Month Change (%)',
+  '1 year': 'Yearly Change (%)',
+  '5 years': '5-Year Change (%)',
+};
+for (const [pat, col] of Object.entries(perfMap)) {
+  if (isBad(out[col])) {
+    const m = bodyTxt.match(new RegExp(pat + '\\s+([+-]?\\d+(?:\\.\\d+)?%)', 'i'));
+    if (m) out[col] = m[1];
+  }
+}
+
+for (const k in out) {
+  if (typeof out[k] === 'string' && isBad(out[k])) out[k] = null;
+}
 return out;
 """
+
+CORE_OK_FIELDS = ["Stock Name", "Today's Price", "EPS (Trailing)", "P/E Ratio", "P/B Ratio", "Net Profit (Latest)"]
 
 
 def page_is_ticker(page_text, ticker):
@@ -261,25 +386,28 @@ def read_onlinekhabar(driver, ticker):
     start = time.time()
     prev, stable, cur = None, 0, None
     while time.time() - start < OK_TIMEOUT:
-        cur = driver.execute_script(JS_READ, xpath_dict)
+        cur = driver.execute_script(JS_READ, [xpath_dict, ticker])
         page_t = cur.get("Ticker (Page)")
         if page_t and not page_is_ticker(page_t, ticker):
-            prev, stable = None, 0                      # another company's content -> keep waiting
+            prev, stable = None, 0
         else:
-            if any(cur.values()) and cur == prev:
+            has_core = any(cur.get(f) for f in CORE_OK_FIELDS)
+            if has_core and cur == prev:
                 stable += 1
                 if stable >= 2:
                     return cur, "ok"
             else:
                 stable = 0
             if not any(cur.values()) and time.time() - start > 5:
-                return cur, "empty"                     # page genuinely has no data
+                return cur, "empty"
         prev = cur
         time.sleep(0.5)
     page_t = (cur or {}).get("Ticker (Page)")
     if page_t and not page_is_ticker(page_t, ticker):
         return None, "mismatch"
-    return cur, "partial"
+    if any((cur or {}).get(f) for f in CORE_OK_FIELDS):
+        return cur, "partial"
+    return cur, "empty"
 
 
 # ===========================
@@ -325,7 +453,7 @@ def parse_dividend_table(html):
         rows = []
         for _, r in t.iterrows():
             fy = dash_to_none(r.get("Fiscal Year"))
-            if not fy or not FY_RE.match(fy):          # skips "No data available in table"
+            if not fy or not FY_RE.match(fy):
                 continue
             fy = re.sub(r"\s*BS\s*$", "", fy).strip()
             bonus, cash, total = (pct_to_float(r.get("Bonus %")), pct_to_float(r.get("Cash %")),
@@ -393,7 +521,7 @@ def scrape_dividends(driver, ticker):
     """Returns (rows, status). status: ok / empty / page_mismatch / no_tab / error."""
     safe_get(driver, f"{NEPALIPAISA_URL}{ticker}")
     st, t0 = None, time.time()
-    while time.time() - t0 < 10:                         # 1) page rendered for THIS ticker
+    while time.time() - t0 < 10:
         st = driver.execute_script(JS_DIV_STATE)
         if st["h1"] and f"({ticker.upper()})" in st["h1"].upper() and st["hasPane"]:
             break
@@ -402,9 +530,9 @@ def scrape_dividends(driver, ticker):
         _debug_dump(driver, ticker, "page")
         return [], ("page_mismatch" if st and st["h1"] else "error")
 
-    driver.execute_script(JS_OPEN_TAB)                   # 2) open "Dividend / Right" tab
+    driver.execute_script(JS_OPEN_TAB)
     rows, t1 = [], time.time()
-    while time.time() - t1 < 6:                          # 3) wait for the AJAX table
+    while time.time() - t1 < 6:
         st = driver.execute_script(JS_DIV_STATE)
         rows = parse_dividend_table(st["html"]) if st["html"] else []
         if rows:
@@ -416,7 +544,7 @@ def scrape_dividends(driver, ticker):
         _debug_dump(driver, ticker, "empty")
         return [], "empty"
 
-    if len(rows) >= 10:                                  # 4) show up to 100 rows, then page through
+    if len(rows) >= 10:
         if driver.execute_script(JS_PAGE_100):
             time.sleep(0.8)
             rows = _dedupe_sort(rows + parse_dividend_table(driver.execute_script(JS_DIV_STATE)["html"]))
@@ -522,12 +650,12 @@ def calc_de(row):
 # ===========================
 def scrape_ticker(ticker):
     vals, status = None, "error"
-    for attempt in (1, 2):                                # 2nd attempt uses a brand-new browser
+    for attempt in (1, 2):
         try:
             vals, status = read_onlinekhabar(thread_driver(), ticker)
         except WebDriverException:
             vals, status = None, "error"
-        if status in ("ok", "partial", "empty"):
+        if status in ("ok", "partial"):
             break
         reset_thread_driver()
 
@@ -636,10 +764,16 @@ if __name__ == "__main__":
     df["ROE"] = df.apply(calc_roe, axis=1)
     df["D/E Ratio"] = df.apply(calc_de, axis=1)
 
+    for col in OUTPUT_COLUMNS:
+        if col not in df.columns:
+            df[col] = None
+    df = df[OUTPUT_COLUMNS]
+
     print(f"\nRuntime: {(time.time() - t_start) / 60:.1f} min")
     print("Page status:\n", df["Scrape Status"].value_counts().to_string())
     print("Dividend status:\n", df["Dividend Scrape Status"].value_counts().to_string())
-    print(f"ROE {df['ROE'].notna().sum()}/{len(df)}  D/E {df['D/E Ratio'].notna().sum()}/{len(df)}  "
+    print(f"Price {df[\"Today's Price\"].notna().sum()}/{len(df)}  "
+          f"ROE {df['ROE'].notna().sum()}/{len(df)}  D/E {df['D/E Ratio'].notna().sum()}/{len(df)}  "
           f"with dividend data {(df['Dividend Records'] > 0).sum()}/{len(df)}")
 
     fund_csv = df.to_csv(index=False)
