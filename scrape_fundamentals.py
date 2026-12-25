@@ -769,10 +769,11 @@ if __name__ == "__main__":
             df[col] = None
     df = df[OUTPUT_COLUMNS]
 
+    price_col = "Today's Price"
     print(f"\nRuntime: {(time.time() - t_start) / 60:.1f} min")
     print("Page status:\n", df["Scrape Status"].value_counts().to_string())
     print("Dividend status:\n", df["Dividend Scrape Status"].value_counts().to_string())
-    print(f"Price {df[\"Today's Price\"].notna().sum()}/{len(df)}  "
+    print(f"Price {df[price_col].notna().sum()}/{len(df)}  "
           f"ROE {df['ROE'].notna().sum()}/{len(df)}  D/E {df['D/E Ratio'].notna().sum()}/{len(df)}  "
           f"with dividend data {(df['Dividend Records'] > 0).sum()}/{len(df)}")
 
